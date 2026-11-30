@@ -213,12 +213,12 @@ namespace Gizmo.DAL.Contexts
 
                 if (hasEF6MigrationHistoryTable)
                 {
-                    var hasEFCoreMigrationHistoryTable = await _dbContext.Database.ExecuteSqlScriptAsync(SQLScripts.HAS_TABLE_BY_NAME, new Dictionary<string, object>
-                    {
-                        { "name", "__EFMigrationsHistory" }
-                    }, cancellationToken) == 1;
+                    // The EF6 bridge migration and the v3 initial migration share the id 20231118095648_Initial, so the database
+                    // has left v2 only once that row is recorded. The table alone proves nothing: EF Core creates __EFMigrationsHistory
+                    // before it opens the migration transaction, so a bridge attempt that failed or was stopped leaves it behind empty.
+                    var appliedMigrations = await _dbContext.Database.GetAppliedMigrationsAsync(cancellationToken);
 
-                    if (!hasEFCoreMigrationHistoryTable)
+                    if (!appliedMigrations.Contains("20231118095648_Initial", StringComparer.OrdinalIgnoreCase))
                     {
                         var hasEF6Migration_Update17 = await _dbContext.Database.ExecuteSqlScriptAsync(SQLScripts.HAS_EF6_MIGRATION_BY_MIGRATIONID, new Dictionary<string, object>
                         {
