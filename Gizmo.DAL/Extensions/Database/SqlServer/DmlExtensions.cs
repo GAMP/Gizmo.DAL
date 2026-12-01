@@ -68,11 +68,13 @@ internal static class SqlServer
         // Tables that couple users and hosts — cleared when either is being deleted.
         // AppStat: app usage logged per user/host.
         // HostGroupWaitingLineEntry: queue state linking a user to a host group.
+        // AssistanceRequest: help request raised from a host, optionally by a member (UserId -> UserMember is restrict).
         if (deleteUsers || deleteHosts)
         {
             script.AppendLine("-- Cross-dependency cleanup for users and hosts");
             script.AppendLine(DeleteTable("AppStat"));
             script.AppendLine(DeleteTable("HostGroupWaitingLineEntry"));
+            script.AppendLine(DeleteTable("AssistanceRequest"));
         }
 
         if (deleteHosts && !deleteUsers)
@@ -141,6 +143,10 @@ internal static class SqlServer
         script.AppendLine(DeleteTableWithReseed("DepositTransaction"));
         script.AppendLine(DeleteTableWithReseed("PointTransaction"));
 
+        // StockCount has restrict FKs to Shift/Register, and its Adjustment/Inbound links restrict-reference
+        // InventoryAdjustment/InventoryInbound, so it must go before Inventory and Shift.
+        // Entries and the Adjustment/Inbound links cascade from StockCount.
+        script.AppendLine(DeleteTable("StockCount"));
         script.AppendLine(DeleteTable("InventoryEntry"));
         script.AppendLine(DeleteTable("InventoryDocument"));
         // Inventory has a restrict FK to Shift (Inventory.ShiftId) — must go before Shift below.
@@ -153,7 +159,7 @@ internal static class SqlServer
         script.AppendLine(DeleteTable("Shift"));
         script.AppendLine(DeleteTable("Register"));
         // Stock: blockers are cleared above — Inventory/StockTransaction/InventoryEntry deleted,
-        // InventoryTransfer cascades from Inventory, Register.StockId is SetNull, StockCount cascades from Stock.
+        // InventoryTransfer cascades from Inventory, Register.StockId is SetNull, StockCount deleted above.
         script.AppendLine(DeleteTableWithReseed("Stock"));
 
         // Reservations — moved here from the top cross-dep section so that financial tables
@@ -171,7 +177,7 @@ internal static class SqlServer
             {
                 "ProductImage", "ProductTax", "ProductPeriod", "ProductPeriodDayTime",
                 "ProductPeriodDay", "ProductTimeHostDisallowed", "ProductUserDisallowed",
-                "ProductUserPrice", "BundleProduct", "ProductTimePeriod", "ProductTimePeriodDayTime",
+                "ProductUserPrice", "ProductBundleUserPrice", "BundleProduct", "ProductTimePeriod", "ProductTimePeriodDayTime",
                 "ProductTimePeriodDay", "ProductBundle", "Product", "ProductTime", "ProductBaseExtended"
             };
 
