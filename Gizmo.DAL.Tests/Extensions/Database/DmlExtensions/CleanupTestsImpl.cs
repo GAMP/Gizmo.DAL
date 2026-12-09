@@ -267,14 +267,14 @@ public static class CleanupTestsImpl
         {
             Amount = 25,
             PointTransactionId = pointTransaction.Id,
-            Status = AchievementChallengeRewardStatus.Granted
+            Status = AchievementChallengeRewardStatus.Delivered
         });
         completion.Rewards.Add(new AchievementChallengeCompletionProductReward
         {
             ProductId = product.Id,
             InvoiceId = invoice.Id,
             Quantity = 1,
-            Status = AchievementChallengeRewardStatus.Granted
+            Status = AchievementChallengeRewardStatus.Delivered
         });
         db.AchievementChallengeCompletions.Add(completion);
         await db.SaveChangesAsync(ct);

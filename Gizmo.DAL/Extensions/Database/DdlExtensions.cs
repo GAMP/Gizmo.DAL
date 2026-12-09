@@ -62,13 +62,17 @@ public static class DdlOperations
     /// <item><description>PostgreSQL: Uses pg_restore command-line utility.</description></item>
     /// </list>
     /// </remarks>
-    public static Task Restore(this DatabaseFacade facade, string path, CancellationToken ct = default) =>
-        facade.GetProviderType() switch
+    public static Task Restore(this DatabaseFacade facade, string path, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        return facade.GetProviderType() switch
         {
             Provider.Type.SqlServer => SqlServer.Restore(facade, path, ct),
             Provider.Type.PostgreSql => PostgreSql.Restore(facade, path, ct),
             _ => throw new NotSupportedException($"Provider '{facade.ProviderName}' is not supported for restore operation.")
         };
+    }
 
     /// <summary>
     /// Creates a backup of the current database of <see cref="DatabaseFacade"/> to the specified location
@@ -90,13 +94,17 @@ public static class DdlOperations
     /// <item><description>PostgreSQL: Uses pg_dump command-line utility to create a dump file.</description></item>
     /// </list>
     /// </remarks>
-    public static Task Backup(this DatabaseFacade facade, string path, CancellationToken ct = default) =>
-        facade.GetProviderType() switch
+    public static Task Backup(this DatabaseFacade facade, string path, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        return facade.GetProviderType() switch
         {
             Provider.Type.SqlServer => SqlServer.Backup(facade, path, ct),
             Provider.Type.PostgreSql => PostgreSql.Backup(facade, path, ct),
             _ => throw new NotSupportedException($"Provider '{facade.ProviderName}' is not supported.")
         };
+    }
 
     /// <summary>
     /// This operation will permanently delete the entire database and all its contents of the current <see cref="DatabaseFacade"/> instance.
