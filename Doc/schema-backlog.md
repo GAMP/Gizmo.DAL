@@ -251,12 +251,58 @@ so these are code-and-DDL pairs, not DDL alone.
 | Index | Blocked on |
 |---|---|
 | `ProductOrder (Status) WHERE Status IN (0,3,4)` | `ProductOrderService.ActiveAsync` filters `Status != Completed && != Canceled`. The optimizer cannot prove `!=1 && !=2` implies `IN (0,3,4)`, so it would never pick the index. Add **only** with the predicate rewritten as a positive `IN`. Completed is ~98.5% of 867k rows. |
-| `UserSession (UserId, State) INCLUDE (EndTime / CreatedTime)` | ~15 remaining `State.HasFlag(Active)` call sites must first become `State != UserSessionState.Ended`. The existing `(HostId, State)` index already serves the HostId-prefiltered ones once they are sargable. Do **not** rewrite `Service.Reports` — that `HasFlag` is in-memory on an API enum. |
+| `UserSession (UserId, State) INCLUDE (EndTime / CreatedTime)` | ~15 remaining `State.HasFlag(Active)` call sites must first become `State != UserSessionState.Ended`. The existing `(HostId, State)` index already serves the HostId-prefiltered ones once they are sargable. Do **not** rewrite `Service.Reports` — that `HasFlag` is in-memory on an API enum. Field evidence below. |
+| `Invoice (UserId, IsVoided, Status)` | Nothing — sargable as written. Candidate from the same field report; not decided. |
 | Reservation gate composites | Non-sargable `Date.AddMinutes(Duration)`. Needs a persisted computed `EndDate` column on `Reservation` first — parked as a larger schema change, but it unblocks every date-range, overlap and availability query. The computed SQL is provider-specific (`DATEADD(minute, Duration, Date) PERSISTED` vs `"Date" + make_interval(mins => "Duration") STORED`), so it lives in the context's provider branch, like the filtered indexes. |
 | `InventoryEntry (StockId, ProductId, Id DESC)` | Nothing, but the expectation was wrong. The table already has single-column FK indexes (`StockId`, `ProductId`, …); the composite supersedes `IX_InventoryEntry_StockId` (drop it, as with `StockTransaction`). It can never be index-only: the estimator's sums filter by subtype under TPT, which forces a join to the subtype table, and they aggregate `Quantity`, which the key does not carry — same shape as the `UsageTime` finding. Expect a seek plus subtype join instead of a scan; `Id DESC` also serves the newest-first layer paging. Check the row count first. |
 | Order-line `StationId` | Ships with the kitchen schema above. |
 
 The Npgsql billing-loop predicate is done — see *Closed By Review* above.
+
+### Field evidence: the joined-guest account (customer report, 2026-11-29)
+
+Reported on server 3.0.112 (`4b619cb7`, DAL `d40ea63`, so `Update1`–`Update3` applied), SQL Server
+Express, ~50 clients. At busy hours balance loading and login timed out and SQL used all 4 Express
+cores (285–400%). The venue added two indexes of its own and CPU fell to ~2.5%:
+`EST_UserSession_UserId_State (UserId, State)` and `EST_Invoice_UserId_IsVoided_Status (UserId,
+IsVoided, Status)`. Verified by reading the code; nothing was measured here and nothing has changed.
+
+- **Query 1** — `Service.UserSessionGetActive(userId)` (`Service.Sessions.cs:128-131`):
+  `UserId == userId && State.HasFlag(Active)` + `SingleOrDefault` → `TOP(2) … [State] & 1 = 1`,
+  ~2,600 calls/min at ~90 ms. Login runs the same predicate in `UserSessionCreate` (`:664`). The
+  rate is by design: every per-user event forwarded to a client (balance, usage, order, payment
+  intent, achievements) finds the client through `TryGetCurrentSessionDispatcher` →
+  `GetLoggedOnHostEntry` → this query, and balance events are batched once per second per user
+  (`Service.Events.cs:118`, `:126-132`).
+- **Why one user carries 111k sessions** — guest logins borrow the lowest-id free pool account
+  (`UserGuestService.cs:597-602`); on release `UserGuestService.JoinAsync` (`:629-672`) moves the
+  guest's sessions, invoices and payments onto the single `IsJoined` guest. That account never logs
+  in (`Service.Users.cs:1055`), so `TOP(2)` never matches and reads every row. Every venue with guest
+  traffic grows the same account. (That the venue's user 16 *is* the joined account is inferred;
+  `SELECT IsJoined FROM UserGuest WHERE UserId = 16` confirms.)
+- **No index in 3.0.112 keys UserId + State** — `(UserId, CreatedTime)` (`Update2`), `(HostId, State)`
+  and the filtered `IX_UserSession_NotEnded` (`Update1`); the bitmask cannot match the filter.
+- **Query 2** — most likely the INVOICE block of `UserBalanceService.GetLegacyAsync`
+  (`UserBalanceService.cs:328-346`), run per user per balance batch. `Update2` replaced the plain
+  `IX_Invoice_UserId` with `(UserId, CreatedTime)`, so `IsVoided` / `Status` / `Outstanding` need a key
+  lookup for every invoice of the user — for the joined account, every guest invoice.
+- **Foreign indexes and upgrades** — EF creates and drops only model indexes (`IX_…`), so `EST_…` is
+  never touched. The one breaking case is a future `AlterColumn` on an indexed column (UserSession
+  `UserId`/`State`, Invoice `UserId`/`IsVoided`/`Status`): EF rebuilds only its own indexes around
+  `ALTER COLUMN`, SQL Server refuses while another index depends on the column, and the upgrade stops
+  there. None exists through DAL `3d0ab92`.
+- **No supported purge** of session history. The only delete path, `CleanupUsers`, removes
+  `IsDeleted` users with all their data, invoices and payments included.
+
+Limit to carry into the decision: with the bitmask kept, `(UserId, State)` only saves the key
+lookups — the joined account still reads all its index rows per call, growing with guest traffic.
+A positive `State IN (1, 5, 9, 17, 33)` (exactly the `HasFlag(Active)` set) gets the existing
+`IX_UserSession_NotEnded` picked for the billing loop, so the rewrite alone may make a new
+UserSession index unnecessary — not measured for this query.
+
+Open, nothing decided: (1) ship `(UserId, State)` and/or the Invoice index in `Update4`; (2) rewrite
+`Service.Sessions.cs:130` / `:664` as a positive `IN` and measure; (3) a supported purge or archive of
+joined-guest history; (4) the reply to the customer.
 
 ---
 
