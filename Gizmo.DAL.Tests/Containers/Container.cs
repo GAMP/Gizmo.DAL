@@ -1,4 +1,7 @@
 using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
@@ -48,6 +51,9 @@ public static class Container
 
     private static async Task<CreationResult<PostgreSqlContainer>> CreatePgSql()
     {
+        // PostgreSQL backup/restore runs host pg_dump/pg_restore; resolve the client tools up front.
+        EnsureClientToolsOnPath();
+
         var configuration = CreateConfiguration("PostgreSql");
 
         var containerBuilder = new PostgreSqlBuilder()
@@ -56,8 +62,6 @@ public static class Container
            .WithPassword(configuration.Password);
 
         var container = await Start<PostgreSqlBuilder, PostgreSqlContainer>(containerBuilder);
-
-        Environment.SetEnvironmentVariable("POSTGRES_DOCKER", container.Name[1..]); // reduce / from start
 
         return new CreationResult<PostgreSqlContainer>(container);
     }
@@ -74,5 +78,53 @@ public static class Container
 
         var container = await Start<MsSqlBuilder, MsSqlContainer>(containerBuilder);
         return new CreationResult<MsSqlContainer>(container);
+    }
+
+    private const string PostgreSqlClientRoot = @"C:\Program Files\PostgreSQL";
+
+    /// <summary>
+    /// Prepends the bin directory of the highest installed PostgreSQL version to the process PATH
+    /// when the client tools (pg_dump, pg_restore) are not already resolvable.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The client tools are not resolvable afterwards.</exception>
+    private static void EnsureClientToolsOnPath()
+    {
+        if (IsClientToolOnPath("pg_dump.exe") && IsClientToolOnPath("pg_restore.exe"))
+            return;
+
+        var binDirectory = FindHighestVersionClientBinDirectory();
+        if (binDirectory is not null)
+        {
+            // Prepend so the installer's matching pg_dump/pg_restore pair wins over unrelated entries.
+            Environment.SetEnvironmentVariable("PATH", binDirectory + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"));
+        }
+
+        if (!IsClientToolOnPath("pg_dump.exe") || !IsClientToolOnPath("pg_restore.exe"))
+            throw new InvalidOperationException("PostgreSQL client tools (pg_dump, pg_restore) are required but were not found on PATH or under the default PostgreSQL installation (C:\\Program Files\\PostgreSQL\\<version>\\bin).");
+    }
+
+    private static bool IsClientToolOnPath(string fileName) =>
+        (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(directory => File.Exists(Path.Combine(directory, fileName)));
+
+    private static string? FindHighestVersionClientBinDirectory()
+    {
+        if (!Directory.Exists(PostgreSqlClientRoot))
+            return null;
+
+        var versionDirectories = Directory.GetDirectories(PostgreSqlClientRoot)
+            .Select(static path => Path.GetFileName(path))
+            .Where(static name => int.TryParse(name, out _))
+            .OrderByDescending(static name => int.Parse(name, CultureInfo.InvariantCulture));
+
+        foreach (var versionDirectory in versionDirectories)
+        {
+            var binDirectory = Path.Combine(PostgreSqlClientRoot, versionDirectory, "bin");
+            if (File.Exists(Path.Combine(binDirectory, "pg_restore.exe")))
+                return binDirectory;
+        }
+
+        return null;
     }
 }

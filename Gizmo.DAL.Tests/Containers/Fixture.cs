@@ -27,14 +27,21 @@ public class DatabaseCollection : ICollectionFixture<DatabaseTestFixture>
 /// <remarks>
 /// Each container hosts disposable databases created from the current EF model
 /// (<see cref="DefaultDbContext"/>.EnsureCreated) plus the optional <c>ticker</c> schema, which is
-/// created through the <see cref="TickerQDbContext"/> relational database creator. No backup files
-/// are restored and no host backup directory is bind-mounted, so the harness never touches
-/// pre-existing host data.
+/// created through the <see cref="TickerQDbContext"/> relational database creator. The backup and
+/// restore tests create their own disposable databases and backup files (SQL Server inside its
+/// container, PostgreSQL as temporary host files) and drop or delete them again; no host backup
+/// source is bind-mounted and no pre-existing host data is touched.
 /// </remarks>
 public class DatabaseTestFixture : IAsyncLifetime
 {
     private CreationResult<MsSqlContainer>? _sqlServer;
     private CreationResult<PostgreSqlContainer>? _postgreSql;
+
+    public MsSqlContainer SqlServerContainer => _sqlServer?.Container
+        ?? throw new InvalidOperationException("SQL Server container is not initialized.");
+
+    public PostgreSqlContainer PostgreSqlContainer => _postgreSql?.Container
+        ?? throw new InvalidOperationException("PostgreSQL container is not initialized.");
 
     public async Task InitializeAsync()
     {
